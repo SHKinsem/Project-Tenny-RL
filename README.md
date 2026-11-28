@@ -6,7 +6,7 @@ Tenny 轮腿机器人的强化学习与仿真实验：基于 MuJoCo MJX + Brax P
 
 新工作台已完成[生产整合](docs/workbench-production.md)，支持训练暂停/继续、手动保存、历史 checkpoint 续训、参数编辑、最多四窗预览及本机目录导入。保留已验收的 512 配置继承、原生评估与阶段计时；控制及重连语义见[工作台合同](docs/workbench-controls.md)，后续需求见[后端对照表](docs/workbench-backend.md)。
 
-工作台首页的「实验流程」提供新建、继续和复盘入口。可以从原版模型开始，核对观测和动作、选择或编辑策略，验证作者基线，再短训、重载并评估自己的模型。[LegWheel 实验流程](docs/workbench-legwheel.md) · [源码策略模块模板](experiments/torque200/policy_modules/README.md)
+工作台首页默认显示训练监控、学习曲线和仿真预览。独立的 LegWheel 实验页面仍可从 `/legwheel` 打开。实验首页改版及其配套功能保存在本地分支 `codex/archive-workbench-20261128`。[LegWheel 实验流程](docs/workbench-legwheel.md) · [源码策略模块模板](experiments/torque200/policy_modules/README.md)
 
 前端设计与模拟示例保留在 [ui-prototype](experiments/torque200/ui-prototype/README.md)，生产 UI 位于 [workbench-ui](experiments/torque200/workbench-ui/README.md)；版本化[只读接口](experiments/torque200/workbench_api/README.md)仍可独立测试。
 

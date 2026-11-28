@@ -72,28 +72,6 @@ test('cancelled queued and active experiment reads settle without mutations or d
   } finally { held.resolve(); transport.stop(); await flush(); }
 });
 
-test('model comparison reads the report, case replay and shared scene through the auxiliary lane', async () => {
-  const clock = new Clock(), calls = [];
-  const report = '/api/workbench/v1/comparison';
-  const replay = '/api/workbench/v1/comparison-replay?caseId=heldout-plus';
-  const scene = '/api/workbench/v1/comparison-scene';
-  const transport = createWorkbenchTransport({
-    clock,
-    fetchImpl: async (path, options) => {
-      calls.push([path, options.method || 'GET']);
-      return response(path === '/state' ? legacy() : { path });
-    },
-  });
-  try {
-    transport.start();
-    for (const path of [report, replay, scene]) assert.deepEqual(await transport.readAuxiliary(path), { path });
-    assert.deepEqual(calls.filter(([path]) => path.startsWith(report)), [[report, 'GET'], [replay, 'GET'], [scene, 'GET']]);
-    for (const path of [report + '/wrong', report + '-archive', report + '-replay']) {
-      await assert.rejects(transport.readAuxiliary(path), /未知实验读取入口/);
-    }
-  } finally { transport.stop(); await flush(); }
-});
-
 test('a slow auxiliary read never delays the next supervisor heartbeat; one read per lane', async () => {
   const clock = new Clock(), held = deferred(), events = [], calls = [];
   let reads = 0, active = 0, max = 0;

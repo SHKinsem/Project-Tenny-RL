@@ -1,16 +1,13 @@
-import { buildWorkbenchView, commandRequest, checkpointLabel, checkpointTitle, formatNumber, formatSeconds, loadingView, metricRecords, previewFollowView, previewImageFailure, previewRequestMode, previewStreamPlan, runKey, validateParameterDraft } from './adapter.mjs';
-import { apiJSON, createWorkbenchTransport } from './transport.mjs';
+import { buildWorkbenchView, commandRequest, checkpointLabel, checkpointTitle, formatNumber, formatSeconds, loadingView, metricRecords, previewImageFailure, previewRequestMode, previewStreamPlan, runKey, validateParameterDraft } from './adapter.mjs';
+import { createWorkbenchTransport } from './transport.mjs';
 import { initWorkspaceLayout } from './layout.mjs';
 import { createInteractiveChart } from './chart-view.mjs';
 import { formatChartValue } from './chart-model.mjs';
 import { createExperimentView } from './experiment-view.mjs';
-import { createComparisonView } from './comparison-view.mjs';
-import { createResearchHome } from './research-home.mjs';
 
 const $ = id => document.getElementById(id);
 const h = (tag, className, value) => { const node = document.createElement(tag); if (className) node.className = className; if (value !== undefined) node.textContent = value; return node; };
-const nodeText = (node, value) => { const next = String(value ?? '未报告'); if (node.textContent !== next) node.textContent = next; };
-const text = (id, value) => nodeText($(id), value);
+const text = (id, value) => { const node = $(id), next = String(value ?? '未报告'); if (node.textContent !== next) node.textContent = next; };
 const field = (id, value) => { $(id).value = Number.isFinite(value) ? String(value) : typeof value === 'string' && value ? value : '未报告'; };
 const stamp = value => Number.isFinite(value) ? new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Hong_Kong', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(value) : '未记录';
 const layout = initWorkspaceLayout($('workbench'));
@@ -25,18 +22,7 @@ let view = buildWorkbenchView(), snapshot = {}, busy = false, lastLearning = nul
 let noticeTimer = null, selectedCheckpoint = null, parameterDraft = {}, parameterSignature = '', modelSignature = '', modelSelectMode = false;
 let ioBusy = false, ioMessage = '', viewportCountBusy = false, pendingSaveId = null, supervisorKey = null, saveSubmitting = false, saveRequestError = '', reconnectBusy = false, lastActionTechnical = '';
 const parameterInputs = new Map(), viewportNodes = new Map(), viewportIntents = new Map(), viewportActions = new Map();
-const locallyClosedPreviews = new Set(), closingViewports = new Set();
-const viewportObserver = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
-  let changed = false;
-  for (const entry of entries) {
-    const node = viewportNodes.get(entry.target.dataset.viewport);
-    if (node?.tile !== entry.target || node.inView === entry.isIntersecting) continue;
-    node.inView = entry.isIntersecting;
-    changed = true;
-  }
-  if (changed) renderPreviews();
-}) : null;
-let pageSuspended = false, telemetrySignature = '';
+const locallyClosedPreviews = new Set();
 
 function disabled(id, allowed, reason, pending = busy) { const node = $(id); node.disabled = pending || !allowed; if (reason) node.title = reason; }
 function notice(message) { clearTimeout(noticeTimer); text('action-notice', message); $('action-notice').hidden = false; noticeTimer = setTimeout(() => { $('action-notice').hidden = true; }, 6500); }
@@ -124,11 +110,6 @@ function previewList() {
   if (view.viewports.length) return view.viewports;
   return [{ id: '1', ...(snapshot.legacy || {}), streamUrl: '/stream.mjpg', loading: !view.known ? { active: !view.error, stage: 'connecting', error: view.error } : { active: snapshot.legacy?.sync_status === 'pending', stage: snapshot.legacy?.sync_status === 'pending' ? 'syncing' : 'idle' } }];
 }
-function toggleViewport(id) {
-  const watching = viewportIntents.has(id);
-  const retry = viewportNodes.get(id)?.streamError;
-  return viewportAction(watching ? retry && view.connected ? 'reconnect' : 'suspend' : 'open', id);
-}
 function makeViewport(id) {
   const tile = h('details', 'viewport-tile'); tile.open = true; tile.dataset.viewport = id;
   const summary = h('summary'), label = h('span', 'disclosure-label', '预览 ' + id); summary.append(label); summary.setAttribute('aria-label', '折叠或展开预览 ' + id);
@@ -136,263 +117,110 @@ function makeViewport(id) {
   image.alt = '机器人实际预览 ' + id; image.hidden = true;
   const title = h('p', 'viewport-empty-title'), detail = h('p', 'viewport-empty-detail'), progress = h('progress', 'inline-progress'); progress.max = 100;
   empty.append(title, detail, progress);
-  const actions = h('div', 'viewport-actions'), toggle = h('button', 'quiet-button'), pause = h('button', 'quiet-button'), reset = h('button', 'quiet-button', '重置'), follow = h('button', 'quiet-button', '跟随训练'), remove = h('button', 'quiet-button', '移除');
-  const renderMode = h('select', 'viewport-render-mode');
-  renderMode.setAttribute('aria-label', '预览 ' + id + ' 的渲染方式');
-  for (const [value, label] of [['image', '服务器图像'], ['pose', '浏览器渲染']]) {
-    const option = h('option', '', label); option.value = value; renderMode.append(option);
-  }
-  const progressInfo = h('p', 'viewport-training-progress');
-  for (const button of [toggle, pause, reset, follow, remove]) button.type = 'button';
-  toggle.addEventListener('click', () => toggleViewport(id));
+  const actions = h('div', 'viewport-actions'), toggle = h('button', 'quiet-button'), pause = h('button', 'quiet-button'), reset = h('button', 'quiet-button', '重置'), remove = h('button', 'quiet-button', '移除');
+  for (const button of [toggle, pause, reset, remove]) button.type = 'button';
+  toggle.addEventListener('click', () => { const state = previewList().find(item => String(item.id) === id); viewportAction(!view.connected ? 'suspend' : locallyClosedPreviews.has(id) || viewportNodes.get(id)?.streamError ? 'open' : state?.loading?.active || state?.suspended === false ? 'suspend' : 'open', id); });
   pause.addEventListener('click', () => { const state = previewList().find(item => String(item.id) === id); viewportAction(viewportNodes.get(id)?.streamError ? 'suspend' : state?.paused ? 'unpause' : 'pause', id); });
   reset.addEventListener('click', () => viewportAction('reset', id)); remove.addEventListener('click', () => viewportAction('remove', id));
-  follow.addEventListener('click', () => followViewport(id));
-  tile.addEventListener('toggle', renderPreviews);
-  actions.append(toggle, pause, reset, follow, renderMode, remove); body.append(image, empty, actions, progressInfo); tile.append(summary, body);
-  const node = { tile, image, empty, title, detail, progress, toggle, pause, reset, follow, progressInfo, remove, renderMode, preferredDisplay: 'image', inView: !viewportObserver, followPending: false, streamKey: null, streamGeneration: null, streamIdentity: null, streamError: false, streamFailure: null, poseSession: null };
-  renderMode.addEventListener('change', () => { node.preferredDisplay = renderMode.value; renderPreviews(); });
+  actions.append(toggle, pause, reset, remove); body.append(image, empty, actions); tile.append(summary, body);
+  const node = { tile, image, empty, title, detail, progress, toggle, pause, reset, remove, streamKey: null, streamGeneration: null, streamIdentity: null, streamError: false, streamFailure: null };
   return node;
 }
-async function followViewport(id) {
-  const node = viewportNodes.get(id), state = previewList().find(item => String(item.id) === id);
-  if (!node || !state || node.followPending) return;
-  node.followPending = true;
-  try { await viewportAction(state.follow_training === true ? 'fixed' : 'follow', id); }
-  finally { node.followPending = false; renderPreviews(); }
-}
-function releaseViewportStream(node) {
-  node.image.removeAttribute('src');
-  const session = node.poseSession;
-  if (!session) return;
-  node.poseSession = null;
-  session.abort.abort();
-  if (session.animation !== null) cancelAnimationFrame(session.animation);
-  session.renderer?.dispose();
-  session.canvas.remove();
-}
-function failViewportStream(node, id, request, message) {
-  if (viewportNodes.get(id) !== node) return;
-  const state = previewList().find(item => String(item.id) === id);
-  const failure = previewImageFailure(request, { key: node.streamKey, generation: state?.generation ?? 0, open: state?.suspended === false, intendedOpen: viewportIntents.has(id) }, message);
-  if (!failure) return;
-  node.streamError = true; node.streamFailure = failure;
-  releaseViewportStream(node);
-  renderPreviews();
-}
-async function startPoseStream(node, id, request) {
-  const canvas = h('canvas', 'viewport-canvas');
-  canvas.setAttribute('role', 'img');
-  canvas.setAttribute('aria-label', '浏览器渲染的机器人预览 ' + id);
-  canvas.style.visibility = 'hidden';
-  node.image.after(canvas);
-  const session = { canvas, abort: new AbortController(), renderer: null, animation: null, latest: null, ready: false };
-  node.poseSession = session;
-  const { signal } = session.abort;
-  const fail = error => {
-    if (!signal.aborted) failViewportStream(node, id, request, '浏览器渲染失败：' + (error?.message || '请重试。'));
-  };
-  try {
-    const { readPoseStream } = await import('./pose-stream.mjs');
-    const anyPose = await readPoseStream(request.key, {
-      signal,
-      async onScene(scene) {
-        const { createPoseRenderer } = await import('./pose-renderer.mjs');
-        signal.throwIfAborted();
-        session.renderer = createPoseRenderer(canvas, { onError: fail });
-        session.renderer.setScene(scene);
-      },
-      onPose(pose) {
-        session.latest = pose;
-        if (session.animation !== null) return;
-        session.animation = requestAnimationFrame(() => {
-          session.animation = null;
-          if (signal.aborted) return;
-          try {
-            session.renderer.draw(session.latest);
-            if (!session.ready) {
-              session.ready = true;
-              canvas.style.visibility = '';
-              renderPreviews();
-            }
-          } catch (error) { fail(error); }
-        });
-      },
-    });
-    if (!anyPose) throw new Error('姿态流在首帧前结束。');
-  } catch (error) { fail(error); }
-}
 function attachViewportStream(node, id, stream, generation, identity = {}) {
-  releaseViewportStream(node);
   node.streamKey = stream; node.streamGeneration = generation; node.streamError = false; node.streamFailure = null;
   node.streamIdentity = stream ? { key: stream, mode: identity.mode || view.mode, runId: identity.runId ?? null, generation } : null;
-  if (!stream) return;
-  const request = { key: stream, generation };
-  if (identity.display === 'pose') { void startPoseStream(node, id, request); return; }
+  if (!stream) { node.image.removeAttribute('src'); return; }
   const image = h('img'); image.alt = '机器人实际预览 ' + id; image.hidden = true;
+  const request = { key: stream, generation };
   image.addEventListener('error', () => {
-    if (node.image === image) failViewportStream(node, id, request);
+    if (node.image !== image || viewportNodes.get(id) !== node) return;
+    const state = previewList().find(item => String(item.id) === id);
+    const failure = previewImageFailure(request, { key: node.streamKey, generation: state?.generation ?? 0, open: state?.suspended === false, connected: view.connected, intendedOpen: viewportIntents.get(id) !== false });
+    if (failure) { node.streamError = true; node.streamFailure = failure; image.removeAttribute('src'); renderPreviews(); }
   });
   node.image.replaceWith(image); node.image = image; image.src = stream;
 }
 function renderPreviews() {
   const items = previewList(), ids = new Set(items.map(item => String(item.id)));
-  for (const [id, node] of viewportNodes) if (!ids.has(id)) { viewportObserver?.unobserve(node.tile); releaseViewportStream(node); node.tile.remove(); viewportNodes.delete(id); viewportIntents.delete(id); locallyClosedPreviews.delete(id); closingViewports.delete(id); }
-  const sceneVisible = !pageSuspended && !document.hidden && !$('workbench').hidden && $('preview-panel').open && $('scene-panel').open;
+  for (const [id, node] of viewportNodes) if (!ids.has(id)) { node.image.removeAttribute('src'); node.tile.remove(); viewportNodes.delete(id); viewportIntents.delete(id); locallyClosedPreviews.delete(id); }
   $('viewport-grid').dataset.count = String(items.length);
   if (!viewportNodes.size) $('viewport-grid').replaceChildren();
   for (const [index, state] of items.entries()) {
     const id = String(state.id);
     let node = viewportNodes.get(id);
-    if (!node) { node = makeViewport(id); viewportNodes.set(id, node); $('viewport-grid').append(node.tile); viewportObserver?.observe(node.tile); }
-    const generation = state.generation ?? 0;
-    const open = state.suspended === false && (!state.mode || state.mode === view.mode);
-    const intent = viewportIntents.get(id);
-    if (intent === 'opening' && open) viewportIntents.set(id, generation);
-    else if (typeof intent === 'number' && (!open || intent !== generation)) viewportIntents.delete(id);
-    const watching = viewportIntents.has(id), canJoin = open && !watching;
+    if (!node) { node = makeViewport(id); viewportNodes.set(id, node); $('viewport-grid').append(node.tile); }
     const locallyClosed = locallyClosedPreviews.has(id), reportedLoading = loadingView(state.loading, '载入预览');
-    const closing = closingViewports.has(id);
-    const display = state.display_mode === 'pose' ? 'pose' : 'image';
-    const streamPath = display === 'pose' ? '/stream.pose' : '/stream.mjpg';
-    const identity = { mode: view.mode, runId: state.model_run_id || null, generation, known: view.known, open, intendedOpen: watching, visible: sceneVisible && node.tile.open && node.inView, display };
+    const closing = !locallyClosed && viewportIntents.get(id) === false && (state.suspended === false || state.loading?.active);
+    const identity = { mode: view.mode, runId: state.model_run_id || null, generation: state.generation ?? 0, known: view.known, open: state.suspended === false && (!state.mode || state.mode === view.mode), intendedOpen: !locallyClosed && viewportIntents.get(id) !== false };
     const retained = previewStreamPlan({ ...node.streamIdentity, failed: node.streamError }, identity);
-    const canStream = identity.open && identity.intendedOpen && identity.visible && (view.connected || retained.kind !== 'close');
+    const canStream = identity.open && identity.intendedOpen && (view.connected || retained.kind !== 'close');
     let stream = null;
     if (canStream) {
       if (!view.connected) stream = retained.key;
-      else try { const url = new URL(state.streamUrl || streamPath + '?viewport=' + encodeURIComponent(id), location.origin); if (url.origin === location.origin && url.pathname === streamPath) { url.searchParams.set('generation', String(generation)); stream = url.pathname + url.search; } } catch {}
+      else try { const url = new URL(state.streamUrl || '/stream.mjpg?viewport=' + encodeURIComponent(id), location.origin); if (url.origin === location.origin) { url.searchParams.set('generation', String(state.generation ?? 0)); stream = url.pathname + url.search; } } catch {}
     }
-    if (stream !== node.streamKey) attachViewportStream(node, id, stream, generation, identity);
-    else if (stream && view.connected) {
-      // The stream can attach before its first actor reports the run ID.
-      node.streamIdentity = { key: stream, mode: identity.mode, runId: identity.runId, generation };
-    }
-    const poseReady = display === 'pose' && node.poseSession?.ready === true;
-    const waitingForPose = display === 'pose' && !!stream && !poseReady && !node.streamError;
-    const reported = closing ? loadingView({ active: true, message: '正在关闭预览' })
-      : !watching || poseReady ? loadingView()
-        : node.streamFailure || (waitingForPose && !reportedLoading.active ? loadingView({ active: true, message: '正在加载浏览器画面' }) : reportedLoading);
+    if (stream !== node.streamKey) attachViewportStream(node, id, stream, state.generation ?? 0, identity);
+    const reported = locallyClosed ? loadingView() : closing ? loadingView({ active: true, message: '正在关闭预览' }) : node.streamFailure || reportedLoading;
     const loading = !view.connected && reported.active ? { ...reported, active: false, visible: false, indeterminate: false } : reported;
-    const frameVisible = Boolean(stream && !node.streamError && (display === 'pose' ? poseReady : !loading.active));
     node.tile.dataset.loading = loading.active ? 'true' : 'false';
     node.tile.dataset.error = node.streamError ? 'true' : 'false';
-    node.tile.dataset.streaming = String(frameVisible);
     node.image.id = index === 0 ? 'preview-stream' : 'preview-stream-' + id;
-    node.image.hidden = !frameVisible || display !== 'image';
-    node.empty.hidden = frameVisible;
-    nodeText(node.title, locallyClosed ? '预览已关闭（本地）' : !view.known ? '尚无预览' : canJoin && !closing ? '可观看已有预览' : loading.visible ? loading.label : !view.connected && watching && reportedLoading.active ? reportedLoading.label + '（上次报告）' : node.streamError ? '预览流中断' : !open ? '预览已关闭' : state.paused ? '预览已暂停' : '预览已开启');
-    nodeText(node.detail, locallyClosed ? '手动开启后恢复画面。' : loading.error || state.sync_error || state.error || (loading.active ? '关闭可取消载入。' : view.known && !open ? '开启后运行仿真预览。' : ''));
+    node.image.hidden = !stream || loading.active || node.streamError;
+    node.empty.hidden = Boolean(stream && !loading.active && !node.streamError);
+    node.title.textContent = locallyClosed ? '预览已关闭（本地）' : !view.known ? '尚无预览' : loading.visible ? loading.label : !view.connected && reportedLoading.active ? reportedLoading.label + '（上次报告）' : node.streamError ? '预览流中断' : state.suspended !== false ? '预览已关闭' : state.paused ? '预览已暂停' : '预览已开启';
+    node.detail.textContent = locallyClosed ? '此页已停止接收画面，需手动重新开启。' : node.streamFailure ? '重试会重新请求此窗口；也可关闭释放。' : loading.error || state.sync_error || state.error || (loading.active ? '进度由服务端报告。关闭可取消载入。' : view.known && state.suspended !== false ? '开启时同步一次，观看期间固定模型版本。' : '');
     applyProgress(node.progress, loading);
     const enabled = view.connected && (view.controls.multiWindow || index === 0 && view.controls.preview);
-    const localClose = view.connection.allowLocalPreviewClose && watching;
-    node.toggle.disabled = !(enabled || localClose) || closing; nodeText(node.toggle, closing ? '正在关闭' : canJoin ? '观看' : localClose ? '关闭' : loading.active ? '取消载入' : loading.error || node.streamError ? '重试' : open && watching ? '关闭' : '开启');
-    node.pause.disabled = !enabled || !watching || !node.streamError && (!open || loading.active); nodeText(node.pause, node.streamError ? '关闭' : state.paused ? '继续预览' : '暂停预览');
-    node.reset.disabled = !enabled || !watching || !open || loading.active || node.streamError;
-    const tracking = previewFollowView(state, view);
-    node.follow.hidden = !tracking.supported || !identity.open || !identity.intendedOpen;
-    node.follow.disabled = !enabled || !tracking.enabled || loading.active || node.streamError || node.followPending;
-    node.follow.setAttribute('aria-pressed', String(tracking.following));
-    node.follow.title = tracking.enabled ? tracking.status : '从本轮训练打开预览后可跟随策略更新。';
-    node.progressInfo.hidden = !frameVisible || (tracking.previewSteps === null && tracking.currentSteps === null);
-    const steps = [
-      tracking.previewSteps !== null && '预览 ' + formatNumber(tracking.previewSteps) + ' 步',
-      tracking.currentSteps !== null && '本轮训练 ' + formatNumber(tracking.currentSteps) + ' 步',
-      tracking.following && tracking.status,
-    ].filter(Boolean).join(' · ');
-    nodeText(node.progressInfo, steps);
-    node.progressInfo.title = state.follow_error || '';
-    node.renderMode.hidden = state.pose_supported !== true || !view.controls.multiWindow;
-    node.renderMode.disabled = !enabled || closing || open || watching;
-    node.renderMode.value = open ? display : node.preferredDisplay;
-    node.remove.hidden = items.length <= 1; node.remove.disabled = !view.controls.multiWindow || closing;
+    const localClose = view.connection.allowLocalPreviewClose && !locallyClosed && (state.suspended === false || reportedLoading.active || Boolean(node.streamKey));
+    node.toggle.disabled = !(enabled || localClose) || closing; node.toggle.textContent = locallyClosed ? '开启' : localClose ? '关闭' : closing ? '正在关闭' : loading.active ? '取消载入' : loading.error || node.streamError ? '重试' : state.suspended === false ? '关闭' : '开启';
+    node.pause.disabled = !enabled || !node.streamError && (state.suspended !== false || loading.active); node.pause.textContent = node.streamError ? '关闭' : state.paused ? '继续预览' : '暂停预览';
+    node.reset.disabled = !enabled || state.suspended !== false || loading.active || node.streamError;
+    node.remove.hidden = items.length <= 1; node.remove.disabled = !view.controls.multiWindow;
   }
-  const first = items[0] || {}, firstId = String(first.id), firstLocal = locallyClosedPreviews.has(firstId), firstFailure = viewportNodes.get(firstId)?.streamFailure;
-  const watching = viewportIntents.has(firstId), canJoin = first.suspended === false && !watching, opened = first.suspended === false && watching;
-  const load = watching ? firstFailure || loadingView(first.loading) : loadingView();
-  const renderMode = $('preview-render-mode'), mainViewport = viewportNodes.get(firstId);
-  renderMode.hidden = first.pose_supported !== true || !view.controls.multiWindow;
-  renderMode.disabled = !view.controls.multiWindow || watching || canJoin || closingViewports.has(firstId);
-  renderMode.value = opened || canJoin ? first.display_mode === 'pose' ? 'pose' : 'image' : mainViewport?.preferredDisplay || 'image';
-  $('preview-render-mode-field').hidden = renderMode.hidden;
-  const status = firstLocal ? '预览已关闭（本地）' : !view.known ? '尚无预览' : canJoin ? '可观看已有预览' : load.visible ? load.label : opened ? first.paused ? '预览已暂停' : '预览已开启' : '预览已关闭';
+  const first = items[0] || {}, firstId = String(first.id), firstLocal = locallyClosedPreviews.has(firstId), firstFailure = viewportNodes.get(firstId)?.streamFailure, load = firstLocal ? loadingView() : firstFailure || loadingView(first.loading), opened = first.suspended === false && !firstLocal;
+  const status = firstLocal ? '预览已关闭（本地）' : !view.known ? '尚无预览' : load.visible ? load.label : opened ? first.paused ? '预览已暂停' : '预览已开启' : '预览已关闭';
   text('preview-chip', status); text('viewport-status', status);
   text('preview-short-version', checkpointLabel(first.checkpoint, first.preview_training_steps));
   text('preview-description', first.model_source || '模型来源未报告');
   text('preview-version', [first.checkpoint, first.model_run_id && '运行 ' + first.model_run_id].filter(Boolean).join(' · '));
-  const tracking = previewFollowView(first, view);
-  text('preview-follow-status', opened ? [tracking.status, first.follow_error].filter(Boolean).join(' · ') : '');
-  $('preview-follow-status').hidden = !opened;
-  $('preview-follow').hidden = !tracking.supported || !opened;
-  $('preview-follow').setAttribute('aria-pressed', String(tracking.following));
-  disabled('preview-follow', view.controls.multiWindow && tracking.enabled && !load.active && !firstFailure, tracking.enabled ? tracking.status : '从本轮训练打开预览后可跟随策略更新。', Boolean(viewportNodes.get(firstId)?.followPending));
-  const firstLocalClose = view.connection.allowLocalPreviewClose && watching;
-  nodeText($('preview-open'), closingViewports.has(firstId) ? '正在关闭' : canJoin ? '观看预览' : firstLocalClose ? '关闭预览' : firstFailure ? '重试预览' : load.active ? '取消载入' : opened ? '关闭预览' : '开启预览');
-  nodeText($('preview-pause'), firstFailure ? '关闭预览' : first.paused ? '继续预览' : '暂停预览');
-  disabled('preview-open', view.controls.preview || view.controls.multiWindow || firstLocalClose, canJoin ? '加入已有预览。' : firstLocalClose ? '停止此页接收画面。' : '控制第一个预览窗口。', closingViewports.has(firstId));
+  const firstLocalClose = view.connection.allowLocalPreviewClose && !firstLocal && (opened || first.loading?.active);
+  $('preview-open').textContent = firstLocalClose ? '关闭预览' : firstFailure ? '重试预览' : load.active ? '取消载入' : opened ? '关闭预览' : '开启预览';
+  $('preview-pause').textContent = firstFailure ? '关闭预览' : first.paused ? '继续预览' : '暂停预览';
+  disabled('preview-open', view.controls.preview || view.controls.multiWindow || firstLocalClose, firstLocalClose ? '只关闭此页图像客户端，不发送训练或服务端控制命令。' : '仅控制当前第一个预览窗口，不影响训练。', false);
   disabled('preview-pause', view.connected && opened && !load.active && (view.controls.preview || view.controls.multiWindow), firstFailure ? '关闭失败的预览并释放实例，不影响训练。' : '只暂停预览，不暂停训练。', false);
   disabled('preview-reset', view.connected && opened && !load.active && !firstFailure && (view.controls.preview || view.controls.multiWindow), '仅重置预览回合。', false);
   disabled('viewport-count', view.controls.multiWindow, '最多四个独立 CPU 预览；减少窗口会释放对应实例。', viewportCountBusy);
-  if (!viewportCountBusy && $('viewport-count').value !== String(items.length)) $('viewport-count').value = String(items.length);
+  if (!viewportCountBusy) $('viewport-count').value = String(items.length);
   field('param-fps', first.fps);
   const inputs = Array.isArray(first.actuator_inputs) ? first.actuator_inputs : Array.isArray(first.torques) ? first.torques : [];
   const units = Array.isArray(first.input_units) ? first.input_units : view.preview.units, order = view.preview.order;
   text('telemetry-state', !view.connected ? '最后报告' : !opened ? '最后报告 · 预览关闭' : first.paused ? '预览已暂停' : inputs.length ? '服务端报告' : '未报告');
   text('telemetry-time', '采样时间未报告' + (Number.isFinite(first.episode_seconds) ? ' · 回合 ' + first.episode_seconds.toFixed(3) + ' 秒' : ''));
-  if ($('telemetry-section').open) {
-    const signature = JSON.stringify([inputs, units, order]);
-    if (signature !== telemetrySignature) {
-      telemetrySignature = signature;
-      $('telemetry-values').replaceChildren(...inputs.map((value, index) => { const item = h('div'), dt = h('dt', '', order[index] || '执行器 ' + (index + 1)), dd = h('dd', '', formatChartValue(value) + (units[index] ? ' ' + units[index] : '')); item.append(dt, dd); return item; }));
-    }
-  }
+  $('telemetry-values').replaceChildren(...inputs.map((value, index) => { const item = h('div'), dt = h('dt', '', order[index] || '执行器 ' + (index + 1)), dd = h('dd', '', formatChartValue(value) + (units[index] ? ' ' + units[index] : '')); item.append(dt, dd); return item; }));
   text('telemetry-description', first.actuator_description || first.action_semantics || '执行器语义未报告');
 }
 async function viewportAction(action, id) {
   const requestMode = previewRequestMode(action, view);
   if (requestMode === 'blocked') return;
-  if (requestMode === 'local-close') {
-    locallyClosedPreviews.add(id); viewportIntents.delete(id); renderPreviews();
-    return { localOnly: true };
-  }
-  const state = previewList().find(item => String(item.id) === id), node = viewportNodes.get(id);
-  if (action === 'reconnect') {
-    if (node?.streamError && viewportIntents.has(id)) {
-      attachViewportStream(node, id, null, node.streamGeneration);
-      renderPreviews();
-    }
-    return { localOnly: true };
-  }
+  if (requestMode === 'local-close') { locallyClosedPreviews.add(id); viewportIntents.set(id, false); const node = viewportNodes.get(id); if (node) attachViewportStream(node, id, null, node.streamGeneration); renderPreviews(); return { localOnly: true }; }
   if (action === 'open') locallyClosedPreviews.delete(id);
-  if (action === 'open' && !$('workbench').hidden) {
-    $('preview-panel').open = true;
-    $('scene-panel').open = true;
-    const tile = node?.tile;
-    if (tile) { tile.open = true; tile.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
-  }
-  if (action === 'open' && state?.suspended === false && (!state.mode || state.mode === view.mode)) {
-    viewportIntents.set(id, state.generation ?? 0); renderPreviews();
-    return { localOnly: true };
-  }
+  const retryNode = viewportNodes.get(id), retryKey = action === 'open' && retryNode?.streamError ? retryNode.streamKey : null, retryGeneration = retryNode?.streamGeneration;
+  const refreshRetrySource = sequence => { const node = viewportNodes.get(id); if (retryKey && sequence === viewportActions.get(id) && node?.streamError && node.streamKey === retryKey && node.streamGeneration === retryGeneration) { node.streamKey = null; renderPreviews(); } };
   const sequence = (viewportActions.get(id) || 0) + 1; viewportActions.set(id, sequence);
-  const closing = action === 'suspend' || action === 'remove';
-  if (closing) { viewportIntents.delete(id); closingViewports.add(id); }
-  if (action === 'open') viewportIntents.set(id, 'opening');
+  if (action === 'suspend' || action === 'remove') viewportIntents.set(id, false);
+  if (action === 'open') viewportIntents.set(id, true);
   renderPreviews();
   try {
     if (view.controls.multiWindow) {
-      const serverAction = action === 'open' && state?.pose_supported === true && node?.preferredDisplay === 'pose' ? 'open-pose' : action;
-      return await transport.command({ path: '/api/workbench/v1/viewports', body: { action: serverAction, id } });
+      const result = await transport.command({ path: '/api/workbench/v1/viewports', body: { action, id } });
+      if (action === 'open' && sequence !== viewportActions.get(id) && viewportIntents.get(id) === false) await transport.command({ path: '/api/workbench/v1/viewports', body: { action: 'suspend', id } });
+      refreshRetrySource(sequence);
+      return result;
     }
     if (!view.controls.preview) throw new Error('当前预览操作不可用');
-    return await transport.command({ path: '/control', body: { action: action === 'open' ? 'resume' : action } });
-  } catch (error) {
-    if (action === 'open' && sequence === viewportActions.get(id) && viewportIntents.get(id) === 'opening') viewportIntents.delete(id);
-    notice('预览操作未完成：' + friendlyActionError(error));
-  } finally {
-    if (closing) closingViewports.delete(id);
-    renderPreviews();
-  }
+    const result = await transport.command({ path: '/control', body: { action: action === 'open' ? 'resume' : action } }); refreshRetrySource(sequence); return result;
+  } catch (error) { notice('预览操作未完成：' + friendlyActionError(error)); }
+  finally { renderPreviews(); }
 }
 async function resizeViewports() {
   if (viewportCountBusy || !view.controls.multiWindow) return;
@@ -401,8 +229,8 @@ async function resizeViewports() {
     let items = previewList();
     while (items.length < target) {
       const result = await transport.command({ path: '/api/workbench/v1/viewports', body: { action: 'create' } });
-      if (!result.createdId || !Array.isArray(result.viewports) || result.viewports.length <= items.length) throw new Error('服务端未报告新窗口身份');
-      items = result.viewports;
+      if (!result.createdId) throw new Error('服务端未报告新窗口身份');
+      await viewportAction('open', String(result.createdId)); items = Array.isArray(result.viewports) ? result.viewports : previewList();
     }
     while (items.length > target) { const result = await viewportAction('remove', String(items.at(-1).id)); if (!result || !Array.isArray(result.viewports) || result.viewports.length >= items.length) throw new Error('窗口移除状态尚未确认'); items = result.viewports; }
   } catch (error) { notice('窗口布局未完成：' + friendlyActionError(error)); }
@@ -515,44 +343,22 @@ function render() {
 const transport = createWorkbenchTransport({ onSnapshot(next) {
   snapshot = next; view = buildWorkbenchView(next);
   const nextKey = runKey(next.legacy); if (supervisorKey && nextKey !== supervisorKey) { pendingSaveId = null; saveRequestError = ''; } supervisorKey = nextKey;
-  if (view.mode && lastMode && view.mode !== lastMode) {
-    selectedCheckpoint = null; parameterDraft = {}; parameterSignature = ''; $('selected-checkpoint-option').hidden = true; $('training-origin').value = 'new'; transport.setParameterCheckpoint(null);
-    viewportIntents.clear(); locallyClosedPreviews.clear();
-  }
+  if (view.mode && lastMode && view.mode !== lastMode) { selectedCheckpoint = null; parameterDraft = {}; parameterSignature = ''; $('selected-checkpoint-option').hidden = true; $('training-origin').value = 'new'; transport.setParameterCheckpoint(null); }
   if (view.mode) lastMode = view.mode;
   render();
 } });
 const experiments = createExperimentView({ root: $('experiments-view'), read: (path, options) => transport.readAuxiliary(path, options) });
-const comparison = createComparisonView({ root: $('compare-view'), read: (path, options) => transport.readAuxiliary(path, options) });
-const research = createResearchHome({ records: $('recent-records'), status: $('recent-status'), refreshButton: $('recent-refresh'),
-  read: apiJSON });
-const workspaces = [
-  ['research', 'research-view-tab', 'research-view', ''],
-  ['training', 'training-view-tab', 'workbench', '#training'],
-  ['experiments', 'experiment-view-tab', 'experiments-view', '#experiments'],
-  ['compare', 'compare-view-tab', 'compare-view', '#compare'],
-];
-function workspaceFromLocation() {
-  if (location.hash === '#workbench') return 'training';
-  return workspaces.find(([, , , hash]) => hash === location.hash)?.[0] || 'research';
-}
-function switchWorkspace(name, { focus = false, navigate = false } = {}) {
-  document.body.dataset.workspace = name;
-  for (const [workspace, tab, panel] of workspaces) {
-    const selected = name === workspace;
-    $(panel).hidden = !selected;
-    $(tab).setAttribute('aria-selected', String(selected));
-    $(tab).tabIndex = selected ? 0 : -1;
-    if (selected && focus) $(tab).focus();
+function switchWorkspace(name, { focus = false } = {}) {
+  const historical = name === 'experiments';
+  document.body.dataset.workspace = historical ? 'experiments' : 'training';
+  $('workbench').hidden = historical; $('experiments-view').hidden = !historical;
+  for (const [id, selected] of [['training-view-tab', !historical], ['experiment-view-tab', historical]]) {
+    $(id).setAttribute('aria-selected', String(selected)); $(id).tabIndex = selected ? 0 : -1;
   }
-  if (name !== 'research') transport.start();
-  if (name === 'experiments') experiments.activate(); else experiments.deactivate();
-  if (name === 'compare') comparison.activate(); else comparison.deactivate();
-  if (name === 'research') research.activate(); else research.deactivate();
-  $('transport-panel').hidden = name === 'research';
-  renderPreviews();
-  const hash = workspaces.find(([workspace]) => workspace === name)?.[3] || '';
-  if (navigate && location.hash !== hash) history.pushState(null, '', location.pathname + location.search + hash);
+  if (historical) experiments.activate(); else experiments.deactivate();
+  if (focus) $(historical ? 'experiment-view-tab' : 'training-view-tab').focus();
+  const hash = historical ? '#experiments' : '';
+  if (location.hash !== hash) history.replaceState(null, '', location.pathname + location.search + hash);
 }
 async function act(action, options = {}) {
   if (busy) return;
@@ -578,18 +384,9 @@ async function act(action, options = {}) {
 $('training-start').addEventListener('click', () => act('start')); $('training-stop').addEventListener('click', () => act('stop'));
 $('training-pause').addEventListener('click', () => act('trainingPause')); $('training-save').addEventListener('click', () => act('saveSnapshot'));
 $('training-origin').addEventListener('change', changeOrigin); $('param-mode').addEventListener('change', event => act('mode', { mode: event.target.value }));
-$('preview-open').addEventListener('click', () => toggleViewport(String(previewList()[0].id)));
+$('preview-open').addEventListener('click', () => { const item = previewList()[0]; viewportAction(!view.connected ? 'suspend' : locallyClosedPreviews.has(String(item.id)) || viewportNodes.get(String(item.id))?.streamError ? 'open' : item?.loading?.active || item?.suspended === false ? 'suspend' : 'open', String(item.id)); });
 $('preview-pause').addEventListener('click', () => { const item = previewList()[0]; viewportAction(viewportNodes.get(String(item.id))?.streamError ? 'suspend' : item.paused ? 'unpause' : 'pause', String(item.id)); });
 $('preview-reset').addEventListener('click', () => viewportAction('reset', String(previewList()[0].id)));
-$('preview-follow').addEventListener('click', () => followViewport(String(previewList()[0].id)));
-$('preview-render-mode').addEventListener('change', event => {
-  const node = viewportNodes.get(String(previewList()[0].id));
-  if (node) { node.preferredDisplay = event.target.value; renderPreviews(); }
-});
-$('preview-panel').addEventListener('toggle', renderPreviews);
-$('scene-panel').addEventListener('toggle', renderPreviews);
-$('telemetry-section').addEventListener('toggle', renderPreviews);
-document.addEventListener('visibilitychange', renderPreviews);
 $('viewport-count').addEventListener('change', resizeViewports);
 $('layout-reset').addEventListener('click', () => layout.reset()); $('reconnect-button').addEventListener('click', async event => { event.preventDefault(); event.stopPropagation(); if (reconnectBusy) return; reconnectBusy = true; renderConnection(); try { await transport.refresh(); } catch (error) { lastActionTechnical = typeof error?.details === 'string' ? error.details : error?.message || String(error); } finally { reconnectBusy = false; renderConnection(); } });
 $('inspect-checkpoints').addEventListener('click', () => { modelSelectMode = false; renderModels(); $('model-dialog').showModal(); });
@@ -598,37 +395,10 @@ $('close-model-dialog').addEventListener('click', () => $('model-dialog').close(
 $('checkpoint-dir-open').addEventListener('click', () => directoryAction('open'));
 $('checkpoint-dir-choose').addEventListener('click', () => directoryAction('save'));
 $('checkpoint-import').addEventListener('click', () => directoryAction('import'));
-for (const [index, [name, tab]] of workspaces.entries()) {
-  $(tab).addEventListener('click', () => switchWorkspace(name, { navigate: true }));
-  $(tab).addEventListener('keydown', event => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    event.preventDefault();
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? workspaces.length - 1
-      : (index + (event.key === 'ArrowLeft' ? -1 : 1) + workspaces.length) % workspaces.length;
-    switchWorkspace(workspaces[next][0], { focus: true, navigate: true });
-  });
-}
-document.querySelector('.skip-link').addEventListener('click', event => {
-  const selected = workspaces.find(([name]) => name === document.body.dataset.workspace);
-  if (!selected) return;
-  event.preventDefault();
-  $(selected[2]).focus();
+$('training-view-tab').addEventListener('click', () => switchWorkspace('training'));
+$('experiment-view-tab').addEventListener('click', () => switchWorkspace('experiments'));
+for (const id of ['training-view-tab', 'experiment-view-tab']) $(id).addEventListener('keydown', event => {
+  if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); switchWorkspace(event.key === 'Home' ? 'training' : event.key === 'End' ? 'experiments' : id === 'training-view-tab' ? 'experiments' : 'training', { focus: true }); }
 });
-window.addEventListener('hashchange', () => switchWorkspace(workspaceFromLocation()));
-window.addEventListener('pagehide', event => {
-  pageSuspended = true;
-  research.deactivate();
-  renderPreviews();
-  comparison.deactivate();
-  if (event.persisted) return;
-  comparison.destroy(); experiments.destroy(); transport.stop(); charts.forEach(chart => chart.destroy()); layout.destroy(); viewportObserver?.disconnect();
-});
-window.addEventListener('pageshow', async event => {
-  if (!event.persisted) return;
-  if ($('research-view').hidden) await transport.refresh().catch(() => {});
-  pageSuspended = false;
-  if (!$('compare-view').hidden) comparison.activate();
-  if (!$('research-view').hidden) research.activate();
-  renderPreviews();
-});
-render(); switchWorkspace(workspaceFromLocation());
+window.addEventListener('pagehide', () => { experiments.destroy(); transport.stop(); charts.forEach(chart => chart.destroy()); layout.destroy(); for (const node of viewportNodes.values()) node.image.removeAttribute('src'); }, { once: true });
+render(); transport.start(); switchWorkspace(location.hash === '#experiments' ? 'experiments' : 'training');

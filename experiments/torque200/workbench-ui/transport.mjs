@@ -218,7 +218,7 @@ export function createWorkbenchTransport({ onSnapshot, fetchImpl = globalThis.fe
     refresh,
     readAuxiliary(path, { signal } = {}) {
       if (stopped) return Promise.reject(new APIError('页面已停止请求', { reason: 'network' }));
-      if (!/^\/api\/workbench\/v1\/(?:(?:experiments|experiment|comparison-replay)\?|(?:comparison|comparison-scene)$)/.test(path)) return Promise.reject(new APIError('未知实验读取入口', { reason: 'server' }));
+      if (!/^\/api\/workbench\/v1\/(experiments|experiment)\?/.test(path)) return Promise.reject(new APIError('未知实验读取入口', { reason: 'server' }));
       return new Promise((resolve, reject) => {
         const cancelled = () => new APIError('实验读取已取消', { reason: 'cancelled' });
         const finish = callback => value => { signal?.removeEventListener('abort', abort); callback(value); };
