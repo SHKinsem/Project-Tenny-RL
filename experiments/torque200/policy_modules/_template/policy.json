@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "example-policy",
+  "label": "示例策略",
+  "inputSize": 26,
+  "layers": [
+    {"size": 32, "activation": "silu"},
+    {"size": 32, "activation": "silu"},
+    {"size": 8, "activation": "linear"}
+  ],
+  "skips": []
+}

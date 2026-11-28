@@ -655,6 +655,19 @@ class TrainingController:
             self._validation_cache.clear()
             return self._status(mode)
 
+    def preview_progress(self, mode: str) -> dict:
+        """Read the active runner without scanning historical model artifacts."""
+        _mode(mode)
+        with self._locked():
+            record, runner, alive = self._current()
+            if not alive or record.get("mode") != mode:
+                return {"active": False}
+            phase = runner.get("phase")
+            if phase == "training" and (self._run_path(record) / "stop.request").exists():
+                phase = "stopping"
+            return {"active": True, "run_dir": record["run_dir"],
+                    "phase": phase, "steps": runner.get("steps")}
+
     def request_preview(self, mode: str) -> dict:
         _mode(mode)
         with self._locked():

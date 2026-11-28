@@ -61,7 +61,7 @@ export function createWorkbenchTransport({ onSnapshot, fetchImpl = globalThis.fe
   let stopped = true, lifecycle = 0, timer = null, heartbeat = null, auxiliary = null, followup = false;
   let sequence = 0, cacheKey = null, binding = 0, parameterCheckpoint = null, parameterContext = 0;
   let previousActive = null, previousSave = '', failures = 0;
-  let readQueue = [], commands = [], waiters = [];
+  let readQueue = [], commands = [], requestedReads = [], waiters = [];
   const readAt = new Map(), versions = new Map(), warnings = new Map();
   let snapshot = { legacy: null, dto: null, learning: null, checkpoints: null, catalog: null, descriptor: null,
     capabilities: null, parameters: null, checkpointOptions: null, storage: null, localDirectories: null, viewports: null,
@@ -111,22 +111,22 @@ export function createWorkbenchTransport({ onSnapshot, fetchImpl = globalThis.fe
   }
   function drainAuxiliary() {
     if (stopped || auxiliary) return;
-    const job = commands.shift() || (snapshot.connected ? readQueue.shift() : null);
+    const job = commands.shift() || requestedReads.shift() || (snapshot.connected ? readQueue.shift() : null);
     if (!job) return;
     job.token = lifecycle; job.controller = new AbortController(); auxiliary = job;
     if (job.type === 'read') readAt.set(job.name, clock.now());
-    const request = job.type === 'command' ? job.request : { path: job.path };
+    const request = ['command', 'request'].includes(job.type) ? job.request : { path: job.path };
     apiJSON(request.path, { fetchImpl, clock, signal: job.controller.signal,
       timeoutMs: job.type === 'command' ? request.timeoutMs || 30000 : requestTimeoutMs,
       ...(job.type === 'command' ? { method: 'POST', body: request.body } : {}) }).then(result => {
-      if (job.type === 'command') {
+      if (['command', 'request'].includes(job.type)) {
         if (alive(job.token)) job.resolve(result);
       } else if (currentRead(job)) {
         warnings.delete(job.name);
         snapshot = { ...snapshot, [job.name]: result }; updateWarnings(); emit();
       }
     }).catch(error => {
-      if (job.type === 'command') {
+      if (['command', 'request'].includes(job.type)) {
         if (alive(job.token)) job.reject(error);
       } else if (currentRead(job)) {
         warnings.set(job.name, `${labels[job.name]}读取失败：${error.message}; ${error.details || rawError(error)}`);
@@ -216,6 +216,23 @@ export function createWorkbenchTransport({ onSnapshot, fetchImpl = globalThis.fe
       emit(); startHeartbeat();
     },
     refresh,
+    readAuxiliary(path, { signal } = {}) {
+      if (stopped) return Promise.reject(new APIError('页面已停止请求', { reason: 'network' }));
+      if (!/^\/api\/workbench\/v1\/(?:(?:experiments|experiment|comparison-replay)\?|(?:comparison|comparison-scene)$)/.test(path)) return Promise.reject(new APIError('未知实验读取入口', { reason: 'server' }));
+      return new Promise((resolve, reject) => {
+        const cancelled = () => new APIError('实验读取已取消', { reason: 'cancelled' });
+        const finish = callback => value => { signal?.removeEventListener('abort', abort); callback(value); };
+        const job = { type: 'request', request: { path }, resolve: finish(resolve), reject: finish(reject) };
+        const abort = () => {
+          requestedReads = requestedReads.filter(item => item !== job);
+          if (auxiliary === job) job.controller.abort();
+          job.reject(cancelled());
+        };
+        if (signal?.aborted) { job.reject(cancelled()); return; }
+        signal?.addEventListener('abort', abort, { once: true });
+        requestedReads.push(job); drainAuxiliary();
+      });
+    },
     setParameterCheckpoint(path) {
       const next = path || null;
       if (next === parameterCheckpoint) return;
@@ -235,8 +252,9 @@ export function createWorkbenchTransport({ onSnapshot, fetchImpl = globalThis.fe
       heartbeat = auxiliary = null;
       oldHeartbeat?.controller.abort(); oldAuxiliary?.controller.abort();
       const error = new APIError('页面已停止请求', { reason: 'network', details: 'transport stopped' });
-      if (oldAuxiliary?.type === 'command') oldAuxiliary.reject(error);
+      if (['command', 'request'].includes(oldAuxiliary?.type)) oldAuxiliary.reject(error);
       commands.splice(0).forEach(job => job.reject(error)); readQueue = [];
+      requestedReads.splice(0).forEach(job => job.reject(error));
       waiters.splice(0).forEach(waiter => waiter.resolve(snapshot));
     },
     async command(request) {

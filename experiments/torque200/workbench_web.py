@@ -2,24 +2,54 @@
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from pathlib import Path
+from shutil import copyfileobj
 from urllib.parse import urlsplit, parse_qs
 
 if __package__:
     from .workbench_api import WorkbenchError, WorkbenchReader
     from .workbench_api.http import PREFIX, read_request
     from .workbench_api.mode_catalog import MODES, mode_spec
+    from .workbench_comparisons import ComparisonReader, DOWNLOAD_NAME
+    from .workbench_experiments import ExperimentReader
+    from .workbench_legwheel import LegwheelService
 else:
     from workbench_api import WorkbenchError, WorkbenchReader
     from workbench_api.http import PREFIX, read_request
     from workbench_api.mode_catalog import MODES, mode_spec
+    from workbench_comparisons import ComparisonReader, DOWNLOAD_NAME
+    from workbench_experiments import ExperimentReader
+    from workbench_legwheel import LegwheelService
 
 
 UI_ROOT = Path(__file__).with_name("workbench-ui")
 ASSETS = frozenset({"app.mjs", "adapter.mjs", "transport.mjs", "layout.mjs", "chart-model.mjs",
-                    "chart-view.mjs", "styles.css", "tokens.css"})
+                    "chart-view.mjs", "styles.css", "tokens.css", "experiment-model.mjs", "experiment-view.mjs",
+                    "pose-stream.mjs", "pose-renderer.mjs", "comparison-view.mjs",
+                    "legwheel.mjs", "legwheel.css", "legwheel-digest.mjs", "legwheel-network.mjs",
+                    "legwheel-editor.mjs", "legwheel-drive.mjs", "research-home.mjs", "legwheel-model.webp"})
+COMPARISON_PATHS = frozenset(PREFIX + "comparison" + suffix for suffix in ("", "-scene", "-replay", "-archive"))
+LEGWHEEL_PATH = PREFIX + "legwheel"
+LEGWHEEL_DRIVE_PATH = PREFIX + "legwheel-drive"
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
        "connect-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'")
+
+
+@lru_cache(maxsize=1)
+def _experiment_reader():
+    return ExperimentReader()
+
+
+@lru_cache(maxsize=1)
+def _comparison_reader():
+    return ComparisonReader()
+
+
+@lru_cache(maxsize=4)
+def _legwheel_service(artifacts, original_root):
+    python = Path(original_root) / "mujoco_esp32_robot_deploy_public/.venv/bin/python"
+    return LegwheelService(artifacts, original_root, python=str(python))
 
 
 def mode_catalog(mode):
@@ -36,20 +66,27 @@ def mode_catalog(mode):
     return {"schemaVersion": 1, "modes": modes, "currentMode": mode}
 
 
-def _send(handler, body, status=200, content_type="application/json; charset=utf-8", *, policy=False, allow=False):
-    data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
+def _send(handler, body, status=200, content_type="application/json; charset=utf-8", *, policy=False, allow=False,
+          attachment=None, length=None):
+    if length is None:
+        data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", content_type)
-    handler.send_header("Content-Length", str(len(data)))
+    handler.send_header("Content-Length", str(len(data) if length is None else length))
     handler.send_header("Cache-Control", "no-store")
     handler.send_header("X-Content-Type-Options", "nosniff")
     if policy:
         handler.send_header("Content-Security-Policy", CSP)
     if allow:
         handler.send_header("Allow", "GET, HEAD")
+    if attachment:
+        handler.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
     handler.end_headers()
     if handler.command != "HEAD":
-        handler.wfile.write(data)
+        if length is None:
+            handler.wfile.write(data)
+        else:
+            copyfileobj(body, handler.wfile, length=256 * 1024)
 
 
 def _error(handler, code, message, status, *, allow=False):
@@ -93,14 +130,50 @@ def dispatch(handler, *, artifacts, mode, controller=None):
     except ValueError:
         _error(handler, "invalid_request", "Invalid request target", 400)
         return True
-    owned = path in {"/", "/legacy", "/health/workbench"} or path.startswith(("/workbench/", PREFIX))
+    owned = path in {"/", "/legacy", "/legwheel", "/health/workbench"} or path.startswith(("/workbench/", PREFIX))
     if not owned:
         return False
-    control_paths = {PREFIX + name for name in ("storage", "storage/resolve", "import")}
+    control_paths = {PREFIX + name for name in ("storage", "storage/resolve", "import", "legwheel", "legwheel-drive")}
     if handler.command not in {"GET", "HEAD"} and not (controller is not None and handler.command == "POST" and path in control_paths):
         _error(handler, "read_only", "This endpoint only supports GET and HEAD", 405, allow=True)
         return True
     try:
+        if path == LEGWHEEL_DRIVE_PATH:
+            if controller is None:
+                _error(handler, "drive_unavailable", "试驾服务不可用。", 503)
+                return True
+            drive = _legwheel_service(artifacts, controller.original_root).drive
+            if handler.command == "POST":
+                if urlsplit(handler.path).query:
+                    raise ValueError("试驾操作不能附带查询参数。")
+                request = _body(handler, {"action", "experimentId", "requestId", "sessionId", "sequence", "command"})
+                _send(handler, drive.submit(request), 202)
+            else:
+                query = _query(handler.path, {"sessionId", "view"})
+                if query.get("view") not in (None, "scene"):
+                    raise ValueError("无效的试驾视图。")
+                _send(handler, drive.get(query.get("sessionId"), scene=query.get("view") == "scene"))
+            return True
+        if path == LEGWHEEL_PATH:
+            if controller is None:
+                _error(handler, "legwheel_unavailable", "原版实验服务不可用。", 503)
+                return True
+            service = _legwheel_service(artifacts, controller.original_root)
+            if handler.command == "POST":
+                if urlsplit(handler.path).query:
+                    raise ValueError("此操作不能附带查询参数。")
+                request = _body(handler, {"action", "source", "requestId", "files", "experimentId",
+                                          "policyModuleId", "policyModuleFingerprint", "declaration", "runToEvaluation"})
+                _send(handler, service.submit(request), 202)
+            else:
+                query = _query(handler.path, {"experimentId", "view"})
+                if "view" in query:
+                    if query["view"] != "recent" or "experimentId" in query:
+                        raise ValueError("无效的实验视图查询。")
+                    _send(handler, service.recent())
+                else:
+                    _send(handler, service.get(query.get("experimentId")))
+            return True
         if controller is not None and path in control_paths and handler.command == "POST":
             if urlsplit(handler.path).query:
                 raise ValueError("This endpoint does not accept query parameters")
@@ -117,6 +190,45 @@ def dispatch(handler, *, artifacts, mode, controller=None):
             _send(handler, result)
             return True
         if path.startswith(PREFIX):
+            if path in COMPARISON_PATHS:
+                query = _query(handler.path, {"caseId"} if path.endswith("-replay") else ())
+                reader = _comparison_reader()
+                if path.endswith("-archive"):
+                    with reader.archive() as (stream, size):
+                        try:
+                            _send(handler, stream, content_type="application/zip", attachment=DOWNLOAD_NAME,
+                                  length=size)
+                        except (ConnectionError, TimeoutError):
+                            pass  # Cancelled downloads must not attempt a second HTTP response.
+                elif path.endswith("-scene"):
+                    _send(handler, reader.scene())
+                elif path.endswith("-replay"):
+                    if not query.get("caseId"):
+                        raise ValueError("Missing comparison caseId")
+                    _send(handler, reader.replay(query["caseId"]))
+                else:
+                    _send(handler, reader.report())
+                return True
+            if path in {PREFIX + "experiments", PREFIX + "experiment", PREFIX + "experiment-asset"}:
+                allowed = {"offset", "limit", "revision"} if path == PREFIX + "experiments" else {"studyId", "revision"}
+                if path == PREFIX + "experiment-asset":
+                    allowed.add("assetId")
+                query = _query(handler.path, allowed)
+                if any(value == "" for value in query.values()):
+                    raise ValueError("Empty experiment query parameter")
+                reader = _experiment_reader()
+                if path == PREFIX + "experiments":
+                    result = reader.list(offset=int(query.get("offset", "0")),
+                                         limit=int(query.get("limit", "20")), revision=query.get("revision"))
+                elif path == PREFIX + "experiment":
+                    result = reader.detail(query.get("studyId", ""), revision=query.get("revision"))
+                else:
+                    body, content_type = reader.asset(query.get("studyId", ""), query.get("assetId", ""),
+                                                      revision=query.get("revision"))
+                    _send(handler, body, content_type=content_type)
+                    return True
+                _send(handler, result)
+                return True
             if controller is not None and path in {PREFIX + "parameters", PREFIX + "checkpoint-options", PREFIX + "storage"}:
                 allowed = {"mode", "checkpoint"} if path == PREFIX + "parameters" else ({"mode", "limit"} if path == PREFIX + "checkpoint-options" else set())
                 query = _query(handler.path, allowed)
@@ -158,8 +270,8 @@ def dispatch(handler, *, artifacts, mode, controller=None):
             data = Path(__file__).with_name("dashboard.html").read_bytes()
             _send(handler, data, content_type="text/html; charset=utf-8")
             return True
-        if path == "/":
-            filename = "index.html"
+        if path in {"/", "/legwheel"}:
+            filename = "legwheel.html" if path == "/legwheel" else "index.html"
         else:
             filename = path.removeprefix("/workbench/")
             if filename not in ASSETS:
@@ -174,8 +286,8 @@ def dispatch(handler, *, artifacts, mode, controller=None):
             _error(handler, "resource_too_large", "Workbench asset exceeds its size limit", 413)
             return True
         content_type = {".html": "text/html; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
-                        ".css": "text/css; charset=utf-8"}[target.suffix]
-        _send(handler, target.read_bytes(), content_type=content_type, policy=filename == "index.html")
+                        ".css": "text/css; charset=utf-8", ".webp": "image/webp"}[target.suffix]
+        _send(handler, target.read_bytes(), content_type=content_type, policy=filename in {"index.html", "legwheel.html"})
         return True
     except WorkbenchError as exc:
         _error(handler, exc.code, exc.message, exc.status)

@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 1,
+  "studies": [
+    {
+      "id": "mature-balance-finetune-20261116",
+      "title": "成熟模型学习率对照",
+      "variable": "学习率 3e-5 → 3e-6",
+      "format": "mature_balance_finetune_summary",
+      "summary": "mature-balance-finetune-20261116/comparison/summary.json",
+      "selectionDirectory": "mature-balance-finetune-20261116/selected-stage",
+      "files": [
+        {
+          "role": "summary",
+          "path": "mature-balance-finetune-20261116/comparison/summary.json",
+          "sha256": "f7d8de95ec4c4cf0d074fc12cbf934a5bb81fa253062575843ee3f370cd50732",
+          "required": true
+        },
+        {
+          "role": "selected-summary",
+          "path": "mature-balance-finetune-20261116/selected-stage/summary.json",
+          "sha256": "b99f36775b35ecf94287b46a1dd95f6bc1b478146f9b4f9617dd96180b2a0c86",
+          "required": false
+        },
+        {
+          "role": "selected-verification",
+          "path": "mature-balance-finetune-20261116/selected-stage/verification.json",
+          "sha256": "bf2b7623ec7c49f13870efe53e385e1e69e5199b37ff10c1cc58fc08a1e08240",
+          "required": false
+        },
+        {
+          "role": "image-comparison",
+          "path": "mature-balance-finetune-20261116/comparison/comparison.png",
+          "sha256": "39d14efd4fbbbe3101ebce8b71afe4ce87709a57dfbe6fd2aaf18cd92de08ba6",
+          "required": false,
+          "assetId": "comparison",
+          "label": "终点配对对照"
+        },
+        {
+          "role": "image-progress",
+          "path": "mature-balance-finetune-20261116/comparison/progress.png",
+          "sha256": "3f4ade2c066eb059a7148aef91760b368a67375519743185dbf5395bed7a9fb9",
+          "required": false,
+          "assetId": "progress",
+          "label": "阶段变化"
+        },
+        {
+          "role": "image-replay",
+          "path": "mature-balance-finetune-20261116/comparison/replay-seed0.png",
+          "sha256": "d707c7118e94d82fe27960c6501e12fbb39186a876fbf226ee95c549b3d42261",
+          "required": false,
+          "assetId": "replay",
+          "label": "seed 0 固定初态回放"
+        },
+        {
+          "role": "image-selected",
+          "path": "mature-balance-finetune-20261116/selected-stage/comparison.png",
+          "sha256": "e216b0bc117e48620f4244c806e9ba50a324b0a12029e17d33ab653d7bf7e35b",
+          "required": false,
+          "assetId": "selected-comparison",
+          "label": "事后候选五初态评价"
+        }
+      ]
+    },
+    {
+      "id": "wheel-hold-ablation-20261116",
+      "title": "弱轮角奖励对照",
+      "variable": "轮角位置权重 10 → 1",
+      "format": "wheel_hold_ablation_summary",
+      "summary": "wheel-hold-ablation-20261116/comparison/summary.json",
+      "selectionDirectory": "wheel-hold-ablation-20261116/selected-snapshot",
+      "files": [
+        {
+          "role": "summary",
+          "path": "wheel-hold-ablation-20261116/comparison/summary.json",
+          "sha256": "61c1a44c6068faf60a31b52f7a4a173633ecfc468786d35d4af9c4423ef78c0b",
+          "required": true
+        },
+        {
+          "role": "selected-summary",
+          "path": "wheel-hold-ablation-20261116/selected-snapshot/summary.json",
+          "sha256": "3af847c228c653a41a619a346b158954fb58d1952b5994930cb05ecf8a839a57",
+          "required": false
+        },
+        {
+          "role": "selected-verification",
+          "path": "wheel-hold-ablation-20261116/selected-snapshot/verification.json",
+          "sha256": "2ec7fcaae1d6260e3fba8a67f3ed61b00352be697df17c4e594715af558dc7ba",
+          "required": false
+        },
+        {
+          "role": "image-comparison",
+          "path": "wheel-hold-ablation-20261116/comparison/comparison.png",
+          "sha256": "f8c5e6db89dbbca2dbaac6c9d7d91245ebff31c3028f7904a709cd49dc5150f6",
+          "required": false,
+          "assetId": "comparison",
+          "label": "终点配对对照"
+        },
+        {
+          "role": "image-progress",
+          "path": "wheel-hold-ablation-20261116/comparison/progress.png",
+          "sha256": "d000ac2c1dd82865e1cb760323cc43c71ff1da0d7b448d70fea0381d536501a4",
+          "required": false,
+          "assetId": "progress",
+          "label": "阶段变化"
+        },
+        {
+          "role": "image-replay",
+          "path": "wheel-hold-ablation-20261116/comparison/replay-seed0.png",
+          "sha256": "547da8f50dc6e8326f03a440cfefc88d6606ba0c9a5bc213795e1d6f697761fb",
+          "required": false,
+          "assetId": "replay",
+          "label": "seed 0 固定初态回放"
+        },
+        {
+          "role": "image-selected",
+          "path": "wheel-hold-ablation-20261116/selected-snapshot/comparison.png",
+          "sha256": "538e8e03d9ed732cbcb3d6b77c5d660a93c40c3ee1cb235de7f68893e7dace24",
+          "required": false,
+          "assetId": "selected-comparison",
+          "label": "事后候选五初态评价"
+        }
+      ]
+    }
+  ]
+}

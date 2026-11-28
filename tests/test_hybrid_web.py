@@ -110,12 +110,14 @@ class PreviewTests(unittest.TestCase):
         self.preview.open()
         self.preview.open()
         self.control.request_preview.assert_called_once_with(MODE)
-        with patch("hybrid_web.load_saved", return_value=(object(), {"preview_training_steps": 16})):
+        with patch("hybrid_web.load_saved", return_value=(object(), {"preview_training_steps": 16})) as load:
+            self.preview.tick()
+            self.factory.assert_not_called()
+            self.simulator.frame.assert_not_called()  # No browser stream clients.
+            load.assert_not_called()
+            self.preview.state["clients"] = 1
             self.preview.tick()
         self.factory.assert_called_once_with(MODE)
-        self.simulator.frame.assert_not_called()  # No browser stream clients.
-        self.preview.state["clients"] = 1
-        self.preview.tick()
         self.simulator.frame.assert_called_once()
         self.preview.suspend()
         self.preview.tick()
@@ -124,6 +126,7 @@ class PreviewTests(unittest.TestCase):
 
     def test_cancel_during_slow_load_never_reopens(self):
         self.preview.open()
+        self.preview.state["clients"] = 1
         def late_load(*_):
             self.preview.suspend()
             return object(), {"preview_training_steps": 16}
@@ -134,6 +137,7 @@ class PreviewTests(unittest.TestCase):
 
     def test_cancel_during_first_simulator_setup_never_publishes(self):
         self.preview.open()
+        self.preview.state["clients"] = 1
         def factory(_):
             self.preview.suspend()
             return self.simulator
@@ -146,6 +150,7 @@ class PreviewTests(unittest.TestCase):
 
     def test_wrong_saved_contract_surfaces_error_without_fallback(self):
         self.preview.open()
+        self.preview.state["clients"] = 1
         with patch("hybrid_web.load_saved", side_effect=ValueError("Incompatible source fingerprint")):
             self.preview.tick()
         state = self.preview.snapshot()

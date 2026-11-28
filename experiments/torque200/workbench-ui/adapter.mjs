@@ -78,9 +78,9 @@ export function loadingView(source = {}, fallback = '准备中') {
   return { active, visible: active || Boolean(error) || source.stage === 'error', stage: source.stage || null, label: error || source.message || LOADING_LABELS[source.stage] || fallback, percent, indeterminate: active && percent === null, error };
 }
 /** Image failures belong to one attached request, including requests for the first frame. */
-export function previewImageFailure(request, current) {
+export function previewImageFailure(request, current, message = '预览图像请求失败，请重试。') {
   if (!request?.key || request.key !== current?.key || request.generation !== current.generation || current.open !== true || current.intendedOpen === false) return null;
-  return loadingView({ stage: 'error', error: '预览图像请求失败，请重试。' });
+  return loadingView({ stage: 'error', error: message });
 }
 export function connectionView(connection, { connected = false, known = false, error = null, receivedAt = null } = {}) {
   const source = object(connection), valid = ['connecting', 'connected', 'reconnecting', 'offline'];
@@ -96,8 +96,28 @@ export function previewRequestMode(action, view) {
 }
 /** Reconnection can retain an existing request, but cannot create or change its version. */
 export function previewStreamPlan(request, current) {
-  if (!request?.key || current?.known !== true || current.open !== true || current.intendedOpen === false || request.mode !== current.mode || request.runId !== current.runId || request.generation !== current.generation) return { kind: 'close', key: null };
+  if (!request?.key || current?.known !== true || current.open !== true || current.intendedOpen === false || current.visible === false || request.mode !== current.mode || request.runId !== current.runId || request.generation !== current.generation) return { kind: 'close', key: null };
   return { kind: request.failed ? 'failed' : 'retain', key: request.key };
+}
+export function previewFollowView(state, view) {
+  const sameRun = state.preview_kind === 'live' && Boolean(view.runId)
+    && state.model_run_id === view.runId && (!state.mode || state.mode === view.mode);
+  const currentSteps = view.active && sameRun ? nonnegative(view.progress.segmentSteps) : null;
+  const previewSteps = nonnegative(state.preview_training_steps);
+  const following = state.follow_training === true;
+  const status = following && (!view.active || !sameRun) ? '本轮训练已结束' : following ? {
+    idle: state.paused ? '预览暂停' : '等待训练更新',
+    waiting: '等待训练更新',
+    syncing: '同步策略中',
+    ready: '跟随训练中',
+    error: '同步失败，保留当前画面',
+  }[state.follow_status] || '跟随训练中' : '固定策略';
+  return {
+    supported: state.follow_supported === true,
+    enabled: following || Boolean(view.active && sameRun),
+    following, status,
+    currentSteps, previewSteps,
+  };
 }
 export function validateParameterDraft(fields, draft = {}) {
   const values = {}, errors = [];

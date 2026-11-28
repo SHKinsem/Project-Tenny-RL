@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildWorkbenchView, connectionView, previewImageFailure, previewRequestMode, previewStreamPlan } from './adapter.mjs';
+import { buildWorkbenchView, connectionView, previewFollowView, previewImageFailure, previewRequestMode, previewStreamPlan } from './adapter.mjs';
 
 const legacy = { mode: 'fixture-mode', suspended: false, training: { active: false, phase: 'completed', run_id: 'run-a', elapsed_seconds: 900, duration_seconds: 900, steps: 11862016, can_resume: false } };
 const capabilities = { legacyControls: { startTraining: true, preview: true, switchMode: true, multipleViewports: true } };
@@ -28,7 +28,7 @@ test('状态标签不能覆盖新鲜度门禁，旧snapshot也提供稳定的连
 test('陈旧状态只允许本地关闭预览，不允许打开/重置/暂停或任何训练写入', () => {
   const view = buildWorkbenchView({ ...source, connected: false, connection: { status: 'reconnecting' } });
   assert.equal(previewRequestMode('suspend', view), 'local-close');
-  for (const action of ['open', 'pause', 'unpause', 'reset', 'create', 'remove']) assert.equal(previewRequestMode(action, view), 'blocked');
+  for (const action of ['open', 'pause', 'unpause', 'reset', 'create', 'remove', 'follow', 'fixed']) assert.equal(previewRequestMode(action, view), 'blocked');
   assert.equal(previewRequestMode('suspend', buildWorkbenchView(source)), 'remote');
   assert.equal(previewRequestMode('suspend', buildWorkbenchView()), 'blocked');
 });
@@ -36,9 +36,24 @@ test('单次状态失败仅保留既有同版本健康流，不新建或跨mode/
   const request = { key: '/stream.mjpg?viewport=1&generation=7', mode: 'mode-a', runId: 'saved-run', generation: 7, failed: false };
   const current = { mode: 'mode-a', runId: 'saved-run', generation: 7, known: true, open: true, intendedOpen: true };
   assert.deepEqual(previewStreamPlan(request, current), { kind: 'retain', key: request.key });
-  for (const change of [{ mode: 'mode-b' }, { runId: 'another-run' }, { generation: 8 }, { open: false }, { intendedOpen: false }, { known: false }]) assert.equal(previewStreamPlan(request, { ...current, ...change }).kind, 'close');
+  for (const change of [{ mode: 'mode-b' }, { runId: 'another-run' }, { generation: 8 }, { open: false }, { intendedOpen: false }, { visible: false }, { known: false }]) assert.equal(previewStreamPlan(request, { ...current, ...change }).kind, 'close');
   assert.equal(previewStreamPlan(null, current).kind, 'close');
   assert.equal(previewStreamPlan({ ...request, failed: true }, current).kind, 'failed');
+});
+
+test('following compares only this live run and supports zero-step policies', () => {
+  const training = { mode: 'torque200', runId: 'online', active: true, progress: { segmentSteps: 8192 } };
+  const state = { mode: 'torque200', model_run_id: 'online', preview_kind: 'live', follow_supported: true, preview_training_steps: 0 };
+  assert.deepEqual(previewFollowView(state, training), {
+    supported: true, enabled: true, following: false, status: '固定策略', currentSteps: 8192, previewSteps: 0,
+  });
+  assert.equal(previewFollowView({ ...state, follow_training: true, follow_status: 'syncing' }, training).status, '同步策略中');
+  for (const other of [{ model_run_id: 'previous' }, { mode: 'original' }, { preview_kind: 'saved' }]) {
+    const view = previewFollowView({ ...state, ...other }, training);
+    assert.equal(view.currentSteps, null);
+    assert.equal(view.enabled, false);
+  }
+  assert.equal(previewFollowView({}, training).supported, false);
 });
 test('状态重连时真实图像error仍退出等待，而关闭/旧代次error仍忽略', () => {
   const request = { key: '/stream.mjpg?generation=7', generation: 7 };

@@ -30,6 +30,70 @@ function abortable(signal) {
   });
 }
 
+test('on-demand experiment reads share the auxiliary lane while supervisor heartbeats continue', async () => {
+  const clock = new Clock(), held = deferred(), calls = []; let states = 0, active = 0, maximum = 0;
+  const fetchImpl = async (path, options) => {
+    calls.push([path, options.method || 'GET']); active++; maximum = Math.max(maximum, active);
+    try {
+      if (path === '/state') return response(legacy(++states));
+      if (path.startsWith('/api/workbench/v1/experiment?')) await Promise.race([held.promise, abortable(options.signal)]);
+      return response({ items: [] });
+    } finally { active--; }
+  };
+  const transport = createWorkbenchTransport({ clock, fetchImpl });
+  try {
+    transport.start(); await flush();
+    const result = transport.readAuxiliary('/api/workbench/v1/experiment?studyId=one'); await flush();
+    await clock.tick(2000); assert.equal(states, 3); assert.ok(maximum <= 2);
+    held.resolve(); await result; await flush();
+    assert.deepEqual(calls.filter(([path]) => path.includes('studyId=one')), [['/api/workbench/v1/experiment?studyId=one', 'GET']]);
+    await clock.tick(10000); assert.equal(calls.filter(([path]) => path.includes('studyId=one')).length, 1);
+  } finally { transport.stop(); await flush(); }
+});
+
+test('cancelled queued and active experiment reads settle without mutations or disturbing the heartbeat', async () => {
+  const clock = new Clock(), held = deferred(); let states = 0;
+  const fetchImpl = async (path, options) => {
+    assert.notEqual(options.method, 'POST');
+    if (path === '/state') return response(legacy(++states));
+    if (path.includes('studyId=old')) await Promise.race([held.promise, abortable(options.signal)]);
+    return response({ study: { id: 'new' } });
+  };
+  const transport = createWorkbenchTransport({ clock, fetchImpl });
+  try {
+    transport.start(); await flush();
+    const controller = new AbortController();
+    const old = transport.readAuxiliary('/api/workbench/v1/experiment?studyId=old', { signal: controller.signal });
+    const rejected = assert.rejects(old, error => error.reason === 'cancelled'); await flush(); controller.abort(); await rejected; await flush();
+    const current = await transport.readAuxiliary('/api/workbench/v1/experiment?studyId=new');
+    assert.equal(current.study.id, 'new');
+    await clock.tick(1000); assert.equal(states, 2);
+    await assert.rejects(transport.readAuxiliary('/training?x=1'), /未知实验读取入口/);
+  } finally { held.resolve(); transport.stop(); await flush(); }
+});
+
+test('model comparison reads the report, case replay and shared scene through the auxiliary lane', async () => {
+  const clock = new Clock(), calls = [];
+  const report = '/api/workbench/v1/comparison';
+  const replay = '/api/workbench/v1/comparison-replay?caseId=heldout-plus';
+  const scene = '/api/workbench/v1/comparison-scene';
+  const transport = createWorkbenchTransport({
+    clock,
+    fetchImpl: async (path, options) => {
+      calls.push([path, options.method || 'GET']);
+      return response(path === '/state' ? legacy() : { path });
+    },
+  });
+  try {
+    transport.start();
+    for (const path of [report, replay, scene]) assert.deepEqual(await transport.readAuxiliary(path), { path });
+    assert.deepEqual(calls.filter(([path]) => path.startsWith(report)), [[report, 'GET'], [replay, 'GET'], [scene, 'GET']]);
+    for (const path of [report + '/wrong', report + '-archive', report + '-replay']) {
+      await assert.rejects(transport.readAuxiliary(path), /未知实验读取入口/);
+    }
+  } finally { transport.stop(); await flush(); }
+});
+
 test('a slow auxiliary read never delays the next supervisor heartbeat; one read per lane', async () => {
   const clock = new Clock(), held = deferred(), events = [], calls = [];
   let reads = 0, active = 0, max = 0;

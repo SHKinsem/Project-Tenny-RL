@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "residual-mlp",
+  "label": "小型残差多层感知机",
+  "inputSize": 26,
+  "layers": [
+    {"size": 32, "activation": "silu"},
+    {"size": 32, "activation": "silu"},
+    {"size": 32, "activation": "silu"},
+    {"size": 8, "activation": "linear"}
+  ],
+  "skips": [{"from": 1, "to": 3}]
+}

@@ -27,7 +27,9 @@ def make_simulator(dt=.01):
     simulator.camera = SimpleNamespace(type=0, fixedcamid=-1, trackbodyid=0, lookat=Vector([0., 0., 0.]),
         distance=1., azimuth=0., elevation=0., orthographic=False)
     simulator.renderer = Mock(width=800, height=500, scene=SimpleNamespace(flags=[0, 0, 0]))
+    simulator.pose_scene = None
     simulator.renderer.render.return_value = b"pixels"
+    simulator._origin_bars = ()
     simulator.mujoco = Mock()
     simulator.mujoco.mjtRndFlag = SimpleNamespace(mjRND_SHADOW=0, mjRND_REFLECTION=1)
     simulator.mujoco.Renderer.side_effect = lambda _model, *, width, height: Mock(
@@ -36,7 +38,8 @@ def make_simulator(dt=.01):
     simulator.np = SimpleNamespace(asarray=lambda value: value,
                                   isfinite=lambda value: SimpleNamespace(all=lambda: True))
     simulator.Image = Mock()
-    simulator.Image.fromarray.return_value.save.side_effect = lambda stream, **_kwargs: stream.write(b"jpeg")
+    simulator.Image.fromarray.return_value.convert.return_value.save.side_effect = (
+        lambda stream, **_kwargs: stream.write(b"jpeg"))
 
     def step(state, _action):
         return SimpleNamespace(obs=state.obs, done=False,
@@ -49,6 +52,26 @@ def make_simulator(dt=.01):
 
 
 class PlaybackTests(unittest.TestCase):
+    def test_pose_path_advances_the_same_world_and_reuses_static_pose(self):
+        world = make_simulator()
+        world.pose_scene = Mock(payload={"schemaVersion": 1})
+        world.pose_scene.transforms.side_effect = lambda data: [data.qpos[0]]
+        world.renderer = None
+        actor = SimpleNamespace(run=lambda _observation: [0.])
+
+        self.assertEqual(world.scene_payload(), {"schemaVersion": 1})
+        world.configure_rendering(400, 250)
+        result, initial = world.frame(actor, paused=True)
+        self.assertEqual(result, b"")
+        self.assertEqual(initial["pose"], [0.])
+        self.assertFalse(world.frame(actor, paused=True)[1]["rendered"])
+        result, active = world.frame(actor, advance_seconds=.02)
+        self.assertEqual(result, b"")
+        self.assertEqual(active["pose"], [.02])
+        self.assertAlmostEqual(active["episode_seconds"], .02)
+        self.assertEqual(world.pose_scene.transforms.call_count, 2)
+        world.close()
+
     def test_render_budget_counts_only_visible_worlds(self):
         worlds = []
 

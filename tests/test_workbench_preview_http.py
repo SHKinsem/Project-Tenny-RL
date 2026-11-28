@@ -1,8 +1,10 @@
 """Local HTTP lifecycle checks with fake simulators, never ML or training."""
+import base64
 import json
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 import sys
+import struct
 import threading
 import time
 from types import SimpleNamespace
@@ -61,8 +63,9 @@ class ViewportHTTPTests(unittest.TestCase):
         with urlopen(request, timeout=2) as response:
             return json.load(response)
 
-    def wait_for(self, predicate):
-        for _ in range(100):
+    def wait_for(self, predicate, timeout=1.):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             state = self.json()
             if predicate(state):
                 return state
@@ -110,7 +113,9 @@ class ViewportHTTPTests(unittest.TestCase):
             return allocation
 
         self.simulator_factory = create
-        self.json({"action": "open", "id": "1"})
+        viewport = self.json({"action": "open", "id": "1"})["viewports"][0]
+        stream = urlopen(self.base + viewport["streamUrl"], timeout=2)
+        self.addCleanup(stream.close)
         self.assertTrue(entered.wait(timeout=1))
         state = self.json()
         self.assertEqual(state["viewports"][0]["loading"]["stage"], "loading_environment")
@@ -133,6 +138,70 @@ class ViewportHTTPTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 400)
         self.assertEqual(self.simulators, [])
         self.controller.request_preview.assert_not_called()
+
+    def test_disconnect_before_first_frame_cancels_policy_request(self):
+        viewport = self.json({"action": "open", "id": "1"})["viewports"][0]
+        with patch.object(self.console.preview, "_resolve", return_value=None):
+            with urlopen(self.base + viewport["streamUrl"], timeout=2):
+                self.wait_for(lambda value: value["viewports"][0]["clients"] == 1)
+            result = self.wait_for(lambda value: value["viewports"][0]["suspended"], timeout=4.)
+        self.assertEqual(result["viewports"][0]["clients"], 0)
+        self.assertEqual(result["viewports"][0]["frames"], 0)
+        self.assertEqual(self.simulators, [])
+        self.controller.cancel_preview.assert_called_once()
+
+    def test_reused_viewport_id_rejects_the_removed_viewports_generation(self):
+        self.assertEqual(self.json({"action": "create"})["createdId"], "2")
+        old = self.json({"action": "open", "id": "2"})["viewports"][1]
+        self.json({"action": "remove", "id": "2"})
+        self.assertEqual(self.json({"action": "create"})["createdId"], "2")
+        current = self.json({"action": "open", "id": "2"})["viewports"][1]
+        self.assertGreater(current["generation"], old["generation"])
+        stale_url = self.base + old["streamUrl"] + "&generation=" + str(old["generation"])
+        with self.assertRaises(HTTPError) as error:
+            urlopen(stale_url, timeout=2)
+        self.assertEqual(error.exception.code, 409)
+        self.assertEqual(self.json()["viewports"][1]["clients"], 0)
+        self.assertEqual(self.simulators, [])
+
+    def test_pose_stream_is_explicit_and_sends_scene_once_per_subscription(self):
+        scene = {"schemaVersion": 1, "upAxis": "z", "meshes": [{"name": "root"}]}
+        pose = [0.5] * 12
+        native = Mock()
+        native.scene_payload.return_value = scene
+        native.frame.side_effect = lambda *_args, **_kwargs: (b"", {"pose": pose, "rendered": True})
+        self.simulator_factory = lambda _mode: native
+        opened = self.json({"action": "open-pose", "id": "1"})["viewports"][0]
+        self.assertTrue(opened["pose_supported"])
+        self.assertEqual(opened["display_mode"], "pose")
+        self.assertEqual(opened["streamUrl"], "/stream.pose?viewport=1")
+        suffix = "&generation=" + str(opened["generation"])
+        with self.assertRaises(HTTPError) as error:
+            urlopen(self.base + "/stream.mjpg?viewport=1" + suffix, timeout=2)
+        self.assertEqual(error.exception.code, 409)
+
+        url = self.base + opened["streamUrl"] + suffix
+        with urlopen(url, timeout=2) as stream:
+            self.assertIn("application/x-ndjson", stream.headers["Content-Type"])
+            self.assertEqual(json.loads(stream.readline()), {"type": "scene", "scene": scene})
+            first = json.loads(stream.readline())
+            second = json.loads(stream.readline())
+            self.assertEqual((first["type"], second["type"]), ("pose", "pose"))
+            self.assertGreater(second["sequence"], first["sequence"])
+            self.assertEqual(list(struct.unpack("<12f", base64.b64decode(second["pose"]))), pose)
+            self.json({"action": "pause"})
+            with urlopen(url, timeout=2) as paused:
+                self.assertEqual(json.loads(paused.readline())["type"], "scene")
+                self.assertEqual(json.loads(paused.readline())["type"], "pose")
+                self.assertEqual(self.json()["viewports"][0]["clients"], 2)
+                self.json({"action": "suspend"})
+                self.assertEqual(paused.read(), b"")
+
+        native.scene_payload.assert_called_once()
+        current = self.json()["viewports"][0]
+        self.assertNotIn("pose", current)
+        self.assertNotIn("scene", current)
+        self.assertTrue(current["suspended"])
 
     def test_close_reopen_rejects_old_generation_and_does_not_count_it_as_a_viewer(self):
         self.json({"action": "open", "id": "1"})

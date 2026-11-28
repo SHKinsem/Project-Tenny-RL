@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>LegWheel 策略实验 · Tenny</title>
+  <link rel="stylesheet" href="/workbench/tokens.css">
+  <link rel="stylesheet" href="/workbench/legwheel.css">
+  <script type="module" src="/workbench/legwheel.mjs"></script>
+</head>
+<body>
+  <header class="site-header">
+    <nav aria-label="工作台">
+      <a href="/" class="brand">Tenny</a>
+      <a href="/" class="muted">← 实验首页</a>
+      <span id="legwheel-connection" role="status">正在连接</span>
+    </nav>
+  </header>
+  <main>
+    <header class="page-header">
+      <div>
+        <p class="platform-name" lang="en">LegWheel</p>
+        <h1 id="legwheel-title">腿轮策略实验</h1>
+        <p class="muted" id="legwheel-record" hidden></p>
+      </div>
+      <div class="page-controls">
+        <label id="experiment-picker" hidden>切换实验
+          <select id="legwheel-experiments" aria-label="切换实验"></select>
+        </label>
+        <a href="/legwheel?new=1" id="legwheel-start-new" class="stage-link" hidden>新建实验</a>
+      </div>
+    </header>
+    <p id="legwheel-loading-record" class="muted" role="status">正在读取实验进度…</p>
+    <div id="legwheel-workflow" class="experiment-layout" hidden>
+    <nav class="experiment-progress" aria-label="实验步骤">
+      <h2>实验步骤</h2>
+      <ol>
+        <li><button data-flow-step="setup" aria-controls="flow-setup" type="button">选择策略<span></span></button></li>
+        <li><button data-flow-step="verify" aria-controls="flow-verify" type="button">检查原版策略<span></span></button></li>
+        <li><button data-flow-step="train" aria-controls="flow-train" type="button">训练模型<span></span></button></li>
+        <li><button data-flow-step="evaluation" aria-controls="flow-evaluation" type="button">查看结果<span></span></button></li>
+      </ol>
+      <button id="legwheel-refresh" type="button" class="secondary">刷新状态</button>
+    </nav>
+    <div class="experiment-content">
+    <p id="legwheel-feedback" role="status" class="feedback" hidden></p>
+    <div class="stages">
+      <details id="flow-setup" class="group stage" open>
+        <summary><span>选择控制策略</span><span id="legwheel-setup-status" class="stage-status">待确认</span></summary>
+        <div class="stage-content">
+          <p class="stage-intro">策略决定机器人怎样根据传感器读数控制双腿和车轮。</p>
+          <label id="policy-picker" hidden>训练用的策略
+            <select id="legwheel-policy-module" aria-label="策略模块" aria-describedby="legwheel-policy-context"></select>
+          </label>
+          <p id="legwheel-policy-context" class="hint policy-context"></p>
+          <div class="stage-actions" id="legwheel-source-actions">
+            <button id="legwheel-use-builtin" class="main-action" type="button" disabled>用内置模型创建实验</button>
+          </div>
+          <p class="hint" id="legwheel-source-feedback" role="status"></p>
+          <p class="hint" id="legwheel-import-detail" hidden></p>
+          <div class="stage-actions">
+            <button id="legwheel-retry-import" type="button" class="secondary" hidden>重试内置资产导入</button>
+            <button id="legwheel-retry-local" type="button" class="secondary" hidden>新建草稿并重新选择目录</button>
+            <button id="legwheel-edit-policy" class="secondary" type="button" aria-controls="legwheel-editor" hidden>复制并编辑策略</button>
+          </div>
+          <details id="model-source" class="stage-disclosure">
+            <summary>模型来源与本机导入</summary>
+            <p class="muted" id="legwheel-template-state">正在读取内置模型。</p>
+            <p id="legwheel-freeze-note" class="hint"></p>
+            <button id="legwheel-folder" type="button" class="secondary" disabled>选择本机 assets 目录</button>
+            <input id="legwheel-files" type="file" webkitdirectory multiple hidden>
+            <p class="hint" id="legwheel-folder-note"></p>
+          </details>
+          <details id="model-interface" class="stage-disclosure">
+            <summary>检查观测、动作与传感器</summary>
+            <p class="muted" id="legwheel-interface-state">等待资产说明</p>
+            <div id="legwheel-interface"></div>
+          </details>
+          <details id="network" class="stage-disclosure">
+            <summary>查看策略网络</summary>
+            <div id="legwheel-network"><p class="muted">正在读取网络结构…</p></div>
+          </details>
+          <section id="legwheel-editor" class="group policy-editor" aria-label="策略结构草稿" hidden></section>
+        </div>
+      </details>
+      <details id="flow-verify" class="group stage">
+        <summary><span>检查原版策略</span><span id="legwheel-verify-status" class="stage-status">等待</span></summary>
+        <div class="stage-content">
+          <p class="hint" id="legwheel-verify-detail">用原作者训练好的模型做六段动作，检查仿真是否与原版一致。</p>
+          <div class="stage-actions"><button id="legwheel-author" class="main-action" type="button" disabled>开始检查</button></div>
+          <section id="legwheel-author-results" class="stage-result" aria-label="作者策略结果" hidden></section>
+        </div>
+      </details>
+      <details id="flow-train" class="group stage">
+        <summary><span>训练并保存模型</span><span id="legwheel-train-status" class="stage-status">等待</span></summary>
+        <div class="stage-content">
+          <p class="hint" id="legwheel-train-detail">从零开始短训练，保存模型后会自动测试它能保持平衡多久。</p>
+          <div class="stage-actions"><button id="legwheel-train" class="main-action" type="button" disabled>开始短训</button></div>
+          <section id="legwheel-checkpoint-results" class="stage-result" aria-label="短训与检查点结果" hidden></section>
+        </div>
+      </details>
+      <details id="flow-evaluation" class="group stage">
+        <summary><span>模型评估</span><span id="legwheel-evaluation-status" class="stage-status">等待</span></summary>
+        <div class="stage-content">
+          <p class="hint" id="legwheel-evaluation-detail">保存模型后会自动运行平衡测试。</p>
+          <section id="legwheel-train-results" class="stage-result" aria-label="新训练策略结果" hidden>
+            <div id="legwheel-evaluation-overview"></div>
+            <section id="legwheel-drive" class="legwheel-drive" aria-label="试驾本次模型" hidden></section>
+            <div class="stage-actions" id="legwheel-result-actions">
+              <a id="legwheel-next-experiment" class="stage-link">用相同策略新建实验</a>
+              <button id="legwheel-review-training" class="secondary" type="button">查看训练记录</button>
+            </div>
+            <details class="stage-disclosure"><summary>查看指标、轨迹与模型文件</summary>
+              <div id="legwheel-evaluation-evidence"></div>
+            </details>
+          </section>
+        </div>
+      </details>
+    </div>
+    </div></div>
+  </main>
+</body>
+</html>
